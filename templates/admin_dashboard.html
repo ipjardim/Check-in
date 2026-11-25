@@ -92,6 +92,8 @@
             <li><a class="active" href="{{ url_for('admin_dashboard') }}"><i class="fa-solid fa-chart-line"></i> Visão geral</a></li>
             <li><a href="{{ url_for('admin_usuarios') }}"><i class="fa-solid fa-users-gear"></i> Usuários</a></li>
             <li><a href="{{ url_for('admin_escala') }}"><i class="fa-regular fa-calendar-days"></i> Escala geral</a></li>
+            <li><a href="{{ url_for('admin_salas') }}"><i class="fa-solid fa-door-open"></i> Salas</a></li>
+            <li><a href="{{ url_for('admin_avisos') }}"><i class="fa-regular fa-paper-plane"></i> Avisos</a></li>
         </ul>
         <div class="sidebar-bottom"><ul class="menu"><li><a href="{{ url_for('logout') }}"><i class="fa-solid fa-arrow-right-from-bracket"></i> Sair do sistema</a></li></ul></div>
     </aside>
@@ -117,7 +119,7 @@
             <section class="card">
                 <div class="card-header"><div><h2><i class="fa-solid fa-wand-magic-sparkles" style="color:var(--green);margin-right:8px"></i>Gerador automático de escalas</h2><p>Organize as aulas equilibrando a distribuição entre professores e auxiliares.</p></div><span class="chip"><i class="fa-solid fa-calendar-check"></i> Escalas</span></div>
                 <div class="steps">
-                    <div class="step"><div class="step-icon"><i class="fa-solid fa-lock"></i></div><h3>1. Bloquear edições</h3><p>Trave as alterações individuais antes de gerar a escala para evitar conflitos.</p><a href="{{ url_for('bloquear_todas_escalas') }}" class="btn btn-danger" onclick="return confirm('Bloquear a edição de escala de todos os professores?')"><i class="fa-solid fa-lock"></i> Bloquear todos</a></div>
+                    <div class="step"><div class="step-icon"><i class="fa-solid fa-lock"></i></div><h3>1. Controle de edição</h3><p>{{ professores_liberados }} profissional(is) com permissão de preenchimento liberada.</p><div class="section-actions"><form action="{{ url_for('liberar_todas_escalas') }}" method="POST" onsubmit="return confirm('Liberar o preenchimento da escala para TODOS os professores e auxiliares?')"><button type="submit" class="btn btn-primary"><i class="fa-solid fa-unlock"></i> Liberar para todos</button></form><a href="{{ url_for('bloquear_todas_escalas') }}" class="btn btn-danger" onclick="return confirm('Bloquear a edição de escala de todos os professores?')"><i class="fa-solid fa-lock"></i> Bloquear todos</a></div></div>
                     <div class="step"><div class="step-icon green"><i class="fa-solid fa-calendar-plus"></i></div><h3>2. Gerar distribuição</h3><p>Escolha o mês de referência. O sistema organiza as semanas usando as datas dos domingos.</p><form action="{{ url_for('gerar_escala') }}" method="POST" class="month-form"><input type="month" name="mes_referencia" value="{{ mes_padrao }}" required><button type="submit" class="btn btn-primary"><i class="fa-solid fa-play"></i> Gerar escala</button></form></div>
                 </div>
             </section>
@@ -125,7 +127,7 @@
             <section class="card">
                 <div class="card-header"><div><h2><i class="fa-solid fa-gauge-high" style="color:var(--green);margin-right:8px"></i>Acesso rápido</h2><p>Atalhos para as tarefas administrativas mais comuns.</p></div></div>
                 <div class="section-actions" style="margin-bottom:17px"><a href="{{ url_for('admin_novo_usuario') }}" class="btn btn-primary"><i class="fa-solid fa-user-plus"></i> Cadastrar usuário</a><a href="{{ url_for('admin_usuarios') }}" class="btn btn-soft"><i class="fa-solid fa-users-gear"></i> Gerenciar usuários</a></div>
-                <div class="section-actions"><a href="{{ url_for('admin_escala') }}" class="btn btn-ghost"><i class="fa-regular fa-calendar-days"></i> Abrir escala geral</a></div>
+                <div class="section-actions"><a href="{{ url_for('admin_escala') }}" class="btn btn-ghost"><i class="fa-regular fa-calendar-days"></i> Abrir escala geral</a><a href="{{ url_for('admin_salas') }}" class="btn btn-ghost"><i class="fa-solid fa-door-open"></i> Gerenciar salas</a><a href="{{ url_for('admin_avisos') }}" class="btn btn-ghost"><i class="fa-regular fa-paper-plane"></i> Criar aviso</a></div>
                 <p style="color:var(--muted);font-size:.82rem;line-height:1.6;margin:19px 0 0">Contas, permissões e senhas podem ser administradas sem acesso direto ao banco de dados.</p>
             </section>
         </div>

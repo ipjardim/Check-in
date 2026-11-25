@@ -244,30 +244,33 @@ def formatar_mes_codigo(mes_codigo):
     except (ValueError, TypeError):
         raise ValueError('Mês de referência inválido. Use o formato YYYY-MM.')
 
-def domingos_do_mes(mes_codigo):
-    """Retorna todos os domingos que pertencem ao mês informado."""
+def domingos_do_mes(mes_codigo, limite=None):
+    """Retorna todos os domingos do mês, inclusive o quinto quando existir."""
     primeiro_dia, _ = formatar_mes_codigo(mes_codigo)
-
-    # Descobre o último dia do mês, inclusive em anos bissextos.
-    if primeiro_dia.month == 12:
-        primeiro_dia_mes_seguinte = date(primeiro_dia.year + 1, 1, 1)
-    else:
-        primeiro_dia_mes_seguinte = date(
-            primeiro_dia.year,
-            primeiro_dia.month + 1,
-            1
-        )
-    ultimo_dia = primeiro_dia_mes_seguinte - timedelta(days=1)
-
+    proximo_mes = date(
+        primeiro_dia.year + (1 if primeiro_dia.month == 12 else 0),
+        1 if primeiro_dia.month == 12 else primeiro_dia.month + 1,
+        1
+    )
+    ultimo_dia = proximo_mes - timedelta(days=1)
     deslocamento = (6 - primeiro_dia.weekday()) % 7
     domingo = primeiro_dia + timedelta(days=deslocamento)
     domingos = []
-
     while domingo <= ultimo_dia:
         domingos.append(domingo)
         domingo += timedelta(days=7)
+    # Mantém compatibilidade caso algum script antigo ainda passe um limite.
+    return domingos[:limite] if limite is not None else domingos
 
-    return domingos
+
+def tipo_evento_padrao(turno):
+    """Associação padrão dos turnos: manhã = EBD; noite = culto solene."""
+    turno = (turno or '').strip().casefold()
+    if turno == 'manhã' or turno == 'manha':
+        return 'EBD'
+    if turno == 'noite':
+        return 'Culto Solene'
+    return 'Outro'
 
 def professor_disponivel_no_dia(professor, data, turno):
     """Verifica disponibilidade para uma data/turno, aceitando formatos antigos."""
@@ -402,6 +405,7 @@ class Turma(db.Model):
 
     disponibilidade = db.Column(db.String(50))
     turno = db.Column(db.String(50))
+    tipo_evento = db.Column(db.String(30), nullable=True)
     status = db.Column(db.String(20), default='fechada')
 
     professor_rel = db.relationship(
@@ -419,6 +423,15 @@ class Turma(db.Model):
         backref='turma',
         lazy=True
     )
+
+class Sala(db.Model):
+    """Cadastro de salas disponíveis para novas escalas; histórico fica em Turma."""
+    id = db.Column(db.Integer, primary_key=True)
+    nome = db.Column(db.String(100), nullable=False, unique=True)
+    descricao = db.Column(db.String(255), nullable=True)
+    ativo = db.Column(db.Boolean, nullable=False, default=True)
+    criado_em = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
 
 class Checkin(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -860,6 +873,7 @@ def adicionar_classe():
             responsabilidade=request.form.get('responsabilidade'),
             disponibilidade=request.form.get('disponibilidade'),
             turno=request.form.get('turno'),
+            tipo_evento=tipo_evento_padrao(request.form.get('turno')),
             status='fechada'
         )
         db.session.add(nova_turma)
@@ -1542,6 +1556,8 @@ def admin_dashboard():
         total_responsaveis=responsaveis,
         total_usuarios=total_usuarios,
         turmas_abertas=turmas_abertas,
+        professores_liberados=Usuario.query.filter_by(is_professor=True, pode_editar_escala=True).count(),
+        salas_ativas=Sala.query.filter_by(ativo=True).count(),
         mes_padrao=datetime.now().strftime('%Y-%m')
     )
 
@@ -1810,6 +1826,22 @@ def liberar_escala(prof_id):
     flash(f'Escala de {prof.nome} foi {status}!', 'success')
     return redirect(url_for('admin_dashboard'))
 
+@app.route('/admin/liberar_todas_escalas', methods=['POST'])
+@login_required
+def liberar_todas_escalas():
+    if not current_user.is_admin:
+        flash('Acesso negado. Área restrita à administração.', 'danger')
+        return redirect(url_for('dashboard'))
+
+    professores = Usuario.query.filter_by(is_professor=True).all()
+    for professor in professores:
+        professor.pode_editar_escala = True
+
+    db.session.commit()
+    flash(f'Preenchimento da escala liberado para {len(professores)} professor(es) e auxiliar(es).', 'success')
+    return redirect(url_for('admin_dashboard'))
+
+
 @app.route('/admin/bloquear_todas_escalas')
 @login_required
 def bloquear_todas_escalas():
@@ -1868,7 +1900,10 @@ def gerar_escala():
 
     contagem_escalas = {prof.id: 0 for prof in professores}
     turnos = ['Manhã', 'Noite']
-    classes_padrao = ['3-4', '5-6', '7']
+    classes_padrao = [sala.nome for sala in Sala.query.filter_by(ativo=True).order_by(Sala.nome.asc()).all()]
+    if not classes_padrao:
+        flash('Cadastre ou reative pelo menos uma sala antes de gerar a escala.', 'warning')
+        return redirect(url_for('admin_salas'))
 
     todos_profs = [
         p for p in professores
@@ -1946,6 +1981,7 @@ def gerar_escala():
                     dia_aula=mes_label,
                     numeracao_escala=numeracao_semana,
                     turno=turno,
+                    tipo_evento=tipo_evento_padrao(turno),
                     professor_id=prof_selecionado.id if prof_selecionado else None,
                     auxiliar_id=aux_selecionado.id if aux_selecionado else None,
                     responsabilidade='Titular e Auxiliar',
@@ -2055,15 +2091,299 @@ def editar_turma(turma_id):
     if request.method == 'POST':
         prof_id = request.form.get('professor_id')
         aux_id = request.form.get('auxiliar_id')
-        
+        tipo_evento = request.form.get('tipo_evento', '').strip()
+        tipos_validos = {'EBD', 'Culto Solene', 'Outro'}
+
+        if tipo_evento not in tipos_validos:
+            flash('Selecione um tipo de evento válido.', 'danger')
+            return redirect(url_for('editar_turma', turma_id=turma.id))
+
         turma.professor_id = prof_id if prof_id else None
         turma.auxiliar_id = aux_id if aux_id else None
+        turma.tipo_evento = tipo_evento
         
         db.session.commit()
         flash('Escala atualizada com sucesso!', 'success')
         return redirect(url_for('admin_escala'))
         
     return render_template('editar_turma.html', turma=turma, professores=professores)
+
+# ==========================================================
+# ADMINISTRAÇÃO DE SALAS
+# ==========================================================
+def garantir_acesso_admin():
+    if not current_user.is_authenticated or not current_user.is_admin:
+        flash('Acesso negado. Área restrita à administração.', 'danger')
+        return False
+    return True
+
+
+@app.route('/admin/salas', methods=['GET', 'POST'])
+@login_required
+def admin_salas():
+    if not garantir_acesso_admin():
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        nome = request.form.get('nome', '').strip()
+        descricao = request.form.get('descricao', '').strip()
+        if not nome:
+            flash('Informe o nome da sala.', 'danger')
+        elif len(nome) > 100:
+            flash('O nome da sala deve ter no máximo 100 caracteres.', 'danger')
+        elif any(s.nome.casefold() == nome.casefold() for s in Sala.query.all()):
+            flash('Já existe uma sala cadastrada com esse nome.', 'warning')
+        else:
+            db.session.add(Sala(nome=nome, descricao=descricao or None, ativo=True))
+            db.session.commit()
+            flash(f'Sala "{nome}" cadastrada com sucesso.', 'success')
+            return redirect(url_for('admin_salas'))
+
+    salas = Sala.query.order_by(Sala.ativo.desc(), Sala.nome.asc()).all()
+    turmas = Turma.query.order_by(Turma.dia_aula.desc(), Turma.numeracao_escala.asc()).all()
+    historico = {}
+    for turma in turmas:
+        nome = (turma.nome_classe or 'Sala sem nome').strip()
+        item = historico.setdefault(nome, {
+            'nome': nome, 'total': 0, 'em_andamento': 0, 'finalizadas': 0,
+            'meses': set(), 'ultima': turma.dia_aula or 'Sem referência'
+        })
+        item['total'] += 1
+        item['meses'].add(turma.dia_aula or 'Sem referência')
+        if turma.status in ('checkin', 'acontecendo', 'checkout'):
+            item['em_andamento'] += 1
+        if turma.status == 'finalizada':
+            item['finalizadas'] += 1
+
+    historico_salas = []
+    for item in historico.values():
+        item['meses'] = sorted(item['meses'], reverse=True)
+        historico_salas.append(item)
+    historico_salas.sort(key=lambda item: item['nome'].casefold())
+
+    return render_template('admin_salas.html', salas=salas, historico_salas=historico_salas)
+
+
+@app.route('/admin/salas/<int:sala_id>/editar', methods=['GET', 'POST'])
+@login_required
+def admin_editar_sala(sala_id):
+    if not garantir_acesso_admin():
+        return redirect(url_for('dashboard'))
+    sala = Sala.query.get_or_404(sala_id)
+
+    if request.method == 'POST':
+        nome = request.form.get('nome', '').strip()
+        descricao = request.form.get('descricao', '').strip()
+        duplicada = any(
+            outra.id != sala.id and outra.nome.casefold() == nome.casefold()
+            for outra in Sala.query.all()
+        )
+        if not nome:
+            flash('Informe o nome da sala.', 'danger')
+        elif len(nome) > 100:
+            flash('O nome da sala deve ter no máximo 100 caracteres.', 'danger')
+        elif duplicada:
+            flash('Já existe outra sala com esse nome.', 'warning')
+        else:
+            sala.nome = nome
+            sala.descricao = descricao or None
+            # As Turmas guardam o nome da sala no momento em que foram criadas.
+            # Não reescrevemos registros antigos: o histórico permanece fiel.
+            db.session.commit()
+            flash('Sala atualizada. As escalas antigas mantêm o nome histórico original.', 'success')
+            return redirect(url_for('admin_salas'))
+
+    return render_template('admin_sala_editar.html', sala=sala)
+
+
+@app.route('/admin/salas/<int:sala_id>/excluir', methods=['POST'])
+@login_required
+def admin_excluir_sala(sala_id):
+    if not garantir_acesso_admin():
+        return redirect(url_for('dashboard'))
+    sala = Sala.query.get_or_404(sala_id)
+    nome = sala.nome
+    ja_utilizada = Turma.query.filter_by(nome_classe=nome).first() is not None
+    if ja_utilizada:
+        sala.ativo = False
+        flash(f'Sala "{nome}" desativada. As escalas antigas foram preservadas no histórico.', 'success')
+    else:
+        db.session.delete(sala)
+        flash(f'Sala "{nome}" excluída.', 'success')
+    db.session.commit()
+    return redirect(url_for('admin_salas'))
+
+
+@app.route('/admin/salas/<int:sala_id>/reativar', methods=['POST'])
+@login_required
+def admin_reativar_sala(sala_id):
+    if not garantir_acesso_admin():
+        return redirect(url_for('dashboard'))
+    sala = Sala.query.get_or_404(sala_id)
+    sala.ativo = True
+    db.session.commit()
+    flash(f'Sala "{sala.nome}" reativada para novas escalas.', 'success')
+    return redirect(url_for('admin_salas'))
+
+
+# ==========================================================
+# AVISOS ADMINISTRATIVOS VIA WHATSAPP (APENAS COM OPT-IN)
+# ==========================================================
+def _telefone_para_exibicao(numero):
+    digitos = re.sub(r'\D', '', numero or '')
+    if len(digitos) == 13 and digitos.startswith('55'):
+        return f'+{digitos[:2]} ({digitos[2:4]}) {digitos[4:9]}-{digitos[9:]}'
+    if len(digitos) == 12 and digitos.startswith('55'):
+        return f'+{digitos[:2]} ({digitos[2:4]}) {digitos[4:8]}-{digitos[8:]}'
+    return numero or 'Sem telefone'
+
+
+def listar_destinatarios_aviso():
+    """Monta contatos únicos. Só expõe números com consentimento WhatsApp ativo."""
+    contatos_por_numero = {}
+    contas = Usuario.query.filter(
+        Usuario.is_admin.is_(False), Usuario.is_professor.is_(False)
+    ).order_by(Usuario.nome.asc()).all()
+
+    for conta in contas:
+        telefone_conta = normalizar_telefone_brasil(conta.telefone)
+        responsaveis = Responsavel.query.filter_by(usuario_id=conta.id).order_by(Responsavel.id.asc()).all()
+        encontrou_telefone_principal = False
+
+        for responsavel in responsaveis:
+            telefone = normalizar_telefone_brasil(responsavel.telefone)
+            if not telefone:
+                continue
+            principal = (
+                (telefone_conta and telefone == telefone_conta)
+                or (responsavel.nome or '').strip().casefold() == (conta.nome or '').strip().casefold()
+            )
+            consentiu = bool(responsavel.whatsapp_opt_in or (principal and conta.whatsapp_opt_in))
+            if telefone_conta and telefone == telefone_conta:
+                encontrou_telefone_principal = True
+            if not consentiu:
+                continue
+
+            item = contatos_por_numero.setdefault(telefone, {
+                'key': telefone,
+                'nome': responsavel.nome or conta.nome,
+                'telefone': _telefone_para_exibicao(telefone),
+                'usuario_ids': set(),
+                'contas': set(),
+                'nomes': set(),
+            })
+            item['usuario_ids'].add(conta.id)
+            item['contas'].add(conta.nome)
+            item['nomes'].add(responsavel.nome or conta.nome)
+            item['nome'] = ' / '.join(sorted(item['nomes'], key=str.casefold))
+
+        # Quando o responsável autorizou pelo formulário principal, mas não há
+        # registro Responsavel correspondente ao telefone da conta, usa Usuario.
+        if conta.whatsapp_opt_in and telefone_conta and not encontrou_telefone_principal:
+            item = contatos_por_numero.setdefault(telefone_conta, {
+                'key': telefone_conta,
+                'nome': conta.nome,
+                'telefone': _telefone_para_exibicao(telefone_conta),
+                'usuario_ids': set(),
+                'contas': set(),
+                'nomes': set(),
+            })
+            item['usuario_ids'].add(conta.id)
+            item['contas'].add(conta.nome)
+            item['nomes'].add(conta.nome)
+            item['nome'] = ' / '.join(sorted(item['nomes'], key=str.casefold))
+
+    resultado = []
+    for item in contatos_por_numero.values():
+        item['usuario_ids'] = sorted(item['usuario_ids'])
+        item['contas'] = sorted(item['contas'])
+        resultado.append(item)
+    resultado.sort(key=lambda item: item['nome'].casefold())
+    return resultado
+
+
+def enviar_whatsapp_aviso(telefone, mensagem):
+    """Envia um aviso livre pela Evolution API v2."""
+    if not evolution_configurado():
+        return False, 'Evolution API não configurada.'
+    destino = normalizar_telefone_brasil(telefone)
+    if not destino:
+        return False, 'Telefone inválido.'
+
+    payload = json.dumps({'number': destino, 'text': mensagem}, ensure_ascii=False).encode('utf-8')
+    url = f'{EVOLUTION_API_URL}/message/sendText/{EVOLUTION_INSTANCE}'
+    req = urllib.request.Request(
+        url, data=payload,
+        headers={'Content-Type': 'application/json', 'apikey': EVOLUTION_API_KEY},
+        method='POST'
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resposta:
+            resposta.read()
+        return True, 'Enviado'
+    except urllib.error.HTTPError as erro:
+        detalhe = erro.read().decode('utf-8', errors='replace')[:300]
+        return False, f'HTTP {erro.code}: {detalhe}'
+    except Exception as erro:
+        return False, repr(erro)
+
+
+@app.route('/admin/avisos', methods=['GET', 'POST'])
+@login_required
+def admin_avisos():
+    if not garantir_acesso_admin():
+        return redirect(url_for('dashboard'))
+
+    destinatarios = listar_destinatarios_aviso()
+    if request.method == 'POST':
+        mensagem = request.form.get('mensagem', '').strip()
+        modo = request.form.get('modo_destino', 'selecionados')
+        selecionados = destinatarios if modo == 'todos' else [
+            item for item in destinatarios
+            if item['key'] in set(request.form.getlist('destinatarios'))
+        ]
+
+        if not evolution_configurado():
+            flash('Evolution API não está configurada. Confira EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE no ambiente.', 'danger')
+        elif not mensagem:
+            flash('Digite o texto do aviso antes de enviar.', 'warning')
+        elif len(mensagem) > 255:
+            flash('O aviso deve ter no máximo 255 caracteres para também aparecer nas notificações internas.', 'warning')
+        elif not selecionados:
+            flash('Selecione ao menos um responsável autorizado a receber WhatsApp.', 'warning')
+        else:
+            enviados = 0
+            falhas = []
+            notificacoes_internas = []
+            for contato in selecionados:
+                ok, detalhe = enviar_whatsapp_aviso(contato['key'], mensagem)
+                if ok:
+                    enviados += 1
+                    for usuario_id in contato['usuario_ids']:
+                        notificacoes_internas.append(Notificacao(
+                            usuario_id=usuario_id,
+                            mensagem=mensagem[:255],
+                            lida=False
+                        ))
+                else:
+                    falhas.append(f"{contato['nome']}: {detalhe}")
+
+            if notificacoes_internas:
+                db.session.add_all(notificacoes_internas)
+                db.session.commit()
+            if enviados:
+                flash(f'Aviso enviado para {enviados} número(s) de WhatsApp. Também foi criada a notificação interna para as contas correspondentes.', 'success')
+            if falhas:
+                flash(f'{len(falhas)} envio(s) não concluído(s): ' + ' | '.join(falhas[:5]), 'warning')
+            if enviados or falhas:
+                return redirect(url_for('admin_avisos'))
+
+    return render_template(
+        'admin_avisos.html',
+        destinatarios=destinatarios,
+        evolution_ativa=evolution_configurado()
+    )
+
 
 # Atualize também a rota admin_escala para listar os meses criados:
 @app.route('/admin-escala')
@@ -2275,6 +2595,65 @@ def garantir_coluna_whatsapp_opt_in():
     print('Coluna responsavel.whatsapp_opt_in criada.')
 
 
+def garantir_coluna_tipo_evento():
+    """Adiciona tipo_evento sem apagar ou recriar as escalas antigas."""
+    inspector = inspect(db.engine)
+    if 'turma' not in inspector.get_table_names():
+        return
+    colunas = {col['name'] for col in inspector.get_columns('turma')}
+    if 'tipo_evento' not in colunas:
+        with db.engine.begin() as conn:
+            conn.execute(text('ALTER TABLE turma ADD COLUMN tipo_evento VARCHAR(30)'))
+        print('Coluna turma.tipo_evento criada.')
+
+    with db.engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE turma
+               SET tipo_evento = CASE
+                   WHEN lower(coalesce(turno, '')) = 'manhã' OR lower(coalesce(turno, '')) = 'manha' THEN 'EBD'
+                   WHEN lower(coalesce(turno, '')) = 'noite' THEN 'Culto Solene'
+                   ELSE 'Outro'
+               END
+             WHERE tipo_evento IS NULL OR trim(tipo_evento) = ''
+        """))
+
+
+def garantir_salas_iniciais():
+    """Cria o cadastro de salas a partir das classes antigas e dos nomes padrão."""
+    nomes = ['3-4', '5-6', '7']
+    nomes.extend(
+        nome for (nome,) in db.session.query(Turma.nome_classe).distinct().all()
+        if nome and str(nome).strip()
+    )
+    existentes = {sala.nome.casefold() for sala in Sala.query.all()}
+    alterou = False
+    for nome in nomes:
+        nome = str(nome).strip()
+        if nome and nome.casefold() not in existentes:
+            db.session.add(Sala(nome=nome, ativo=True))
+            existentes.add(nome.casefold())
+            alterou = True
+    if alterou:
+        db.session.commit()
+
+
+def garantir_coluna_whatsapp_usuario():
+    """Garante o consentimento de WhatsApp na tabela Usuario em bancos antigos."""
+    inspector = inspect(db.engine)
+    if 'usuario' not in inspector.get_table_names():
+        return
+    colunas = {col['name'] for col in inspector.get_columns('usuario')}
+    if 'whatsapp_opt_in' in colunas:
+        return
+    if db.engine.dialect.name == 'postgresql':
+        comando = 'ALTER TABLE usuario ADD COLUMN IF NOT EXISTS whatsapp_opt_in BOOLEAN NOT NULL DEFAULT FALSE'
+    else:
+        comando = 'ALTER TABLE usuario ADD COLUMN whatsapp_opt_in BOOLEAN NOT NULL DEFAULT 0'
+    with db.engine.begin() as conn:
+        conn.execute(text(comando))
+    print('Coluna usuario.whatsapp_opt_in criada.')
+
+
 def garantir_coluna_precisa_trocar_senha():
     """Adiciona o controle de troca obrigatória sem apagar os usuários atuais."""
     inspector = inspect(db.engine)
@@ -2332,7 +2711,10 @@ def inicializar_banco():
 
             # Adapta tabelas existentes sem remover dados.
             garantir_coluna_whatsapp_opt_in()
+            garantir_coluna_whatsapp_usuario()
             garantir_coluna_precisa_trocar_senha()
+            garantir_coluna_tipo_evento()
+            garantir_salas_iniciais()
 
             print("Tabelas verificadas/criadas com sucesso.")
 
