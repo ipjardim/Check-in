@@ -244,11 +244,30 @@ def formatar_mes_codigo(mes_codigo):
     except (ValueError, TypeError):
         raise ValueError('Mês de referência inválido. Use o formato YYYY-MM.')
 
-def domingos_do_mes(mes_codigo, limite=4):
+def domingos_do_mes(mes_codigo):
+    """Retorna todos os domingos que pertencem ao mês informado."""
     primeiro_dia, _ = formatar_mes_codigo(mes_codigo)
+
+    # Descobre o último dia do mês, inclusive em anos bissextos.
+    if primeiro_dia.month == 12:
+        primeiro_dia_mes_seguinte = date(primeiro_dia.year + 1, 1, 1)
+    else:
+        primeiro_dia_mes_seguinte = date(
+            primeiro_dia.year,
+            primeiro_dia.month + 1,
+            1
+        )
+    ultimo_dia = primeiro_dia_mes_seguinte - timedelta(days=1)
+
     deslocamento = (6 - primeiro_dia.weekday()) % 7
-    primeiro_domingo = primeiro_dia + timedelta(days=deslocamento)
-    return [primeiro_domingo + timedelta(days=7 * i) for i in range(limite)]
+    domingo = primeiro_dia + timedelta(days=deslocamento)
+    domingos = []
+
+    while domingo <= ultimo_dia:
+        domingos.append(domingo)
+        domingo += timedelta(days=7)
+
+    return domingos
 
 def professor_disponivel_no_dia(professor, data, turno):
     """Verifica disponibilidade para uma data/turno, aceitando formatos antigos."""
