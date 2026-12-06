@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#087f63">
+    <title>QR Code {{ 'Check-out' if modo == 'checkout' else 'Check-in' }} - CheckKids</title>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <style>
+        :root{--green:#087f63;--green-dark:#05644f;--soft:#eaf7f2;--ink:#182b27;--muted:#71817c;--line:#e6eeeb;--bg:#f3f8f6}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#e2f5ec 0,transparent 35%),var(--bg);font-family:'DM Sans',sans-serif;color:var(--ink);display:flex;justify-content:center;padding:26px 14px}.app-container{width:100%;max-width:470px;min-height:calc(100vh - 52px);background:#fff;border:1px solid #e5efea;border-radius:26px;padding:24px;display:flex;flex-direction:column;box-shadow:0 15px 50px rgba(8,72,52,.08)}.nav-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:26px}.icon-link{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;text-decoration:none;color:var(--green);background:var(--soft);flex-shrink:0}.nav-title{min-width:0;text-align:center}.nav-title small{display:block;font-size:.69rem;letter-spacing:.1em;text-transform:uppercase;font-weight:800;color:var(--muted);margin-bottom:3px}.nav-title h1{font:800 1.1rem 'Manrope',sans-serif;color:var(--ink);margin:0;overflow-wrap:anywhere}.status-banner{display:flex;align-items:center;gap:12px;border:1px solid #d7eee4;background:#f0faf5;padding:16px;border-radius:17px;color:var(--green);margin-bottom:24px}.status-icon{width:41px;height:41px;display:grid;place-items:center;border-radius:13px;background:#ddf5e9;font-size:1.1rem;flex-shrink:0}.status-copy strong{display:block;font:800 1.18rem 'Manrope',sans-serif;font-variant-numeric:tabular-nums}.status-copy span{display:block;color:#55766a;font-size:.78rem;margin-top:3px}.qr-container{display:flex;justify-content:center;padding:8px 0 16px}.qr-frame{background:#fff;border:1px solid var(--line);border-radius:24px;padding:14px;box-shadow:0 8px 25px rgba(8,72,52,.06)}.qr-image{display:block;width:min(60vw,245px);height:min(60vw,245px);max-width:245px;max-height:245px;object-fit:contain;border-radius:14px}.qr-hint{text-align:center;color:var(--muted);font-size:.88rem;line-height:1.6;margin:0 auto 20px;max-width:320px}.live-indicator{display:flex;align-items:center;justify-content:center;gap:7px;color:#82938c;font-size:.72rem;margin-bottom:20px}.live-dot{width:7px;height:7px;border-radius:50%;background:#18a775;box-shadow:0 0 0 4px #18a7751c}.footer-actions{display:flex;flex-direction:column;gap:10px;margin-top:auto;padding-top:8px}.btn{width:100%;display:flex;align-items:center;justify-content:center;gap:9px;padding:14px 16px;border-radius:14px;text-decoration:none;text-align:center;font:800 .9rem 'DM Sans',sans-serif;transition:transform .15s,background .15s}.btn:hover{transform:translateY(-1px)}.btn-primary{background:var(--green);color:#fff;box-shadow:0 7px 17px rgba(8,127,99,.17)}.btn-primary:hover{background:var(--green-dark)}.btn-secondary{background:#fff;color:var(--green);border:1px solid #cde7dc}.btn-muted{color:#536660;background:#f4f7f5}.btn-warning{background:#b65a25;color:#fff;border:0;cursor:pointer}.forced-finish{border:1px solid #f1d5c4;background:#fff8f3;border-radius:16px;padding:15px;margin:0 0 12px}.forced-finish h2{font-size:.95rem;color:#91451d;margin:0 0 6px}.forced-finish p{font-size:.8rem;line-height:1.5;color:#785845;margin:0 0 11px}.forced-finish textarea{width:100%;min-height:100px;padding:12px;border:1px solid #e7c9b7;border-radius:11px;font:inherit;font-size:.85rem;resize:vertical}.forced-finish label{display:block;font-size:.8rem;font-weight:800;color:#70452f;margin-bottom:6px}.flash-msg{padding:10px 12px;border-radius:11px;margin-bottom:14px;background:#fff1e9;color:#92522d;font-size:.82rem}.flash-msg.success{background:#edf8f2;color:#25664d}.flash-msg.danger{background:#fff0f0;color:#9a3434}.footer-note{text-align:center;color:#9aa8a2;font-size:.7rem;margin:17px 0 0}@media(max-width:380px){.app-container{padding:18px}.nav-title h1{font-size:1rem}.status-banner{padding:13px}.status-copy strong{font-size:1.05rem}}
+    </style>
+</head>
+<body>
+    <main class="app-container">
+        <header class="nav-top">
+            <a class="icon-link" href="{{ url_for('dashboard_professor') }}" aria-label="Voltar ao painel"><i class="fa-solid fa-arrow-left"></i></a>
+            <div class="nav-title"><small>CheckKids · Controle de acesso</small><h1>{{ turma.nome_classe }} · {{ 'Check-out' if modo == 'checkout' else 'Check-in' }}</h1></div>
+            <a class="icon-link" href="{{ url_for('notificacoes') }}" aria-label="Notificações"><i class="fa-regular fa-bell"></i></a>
+        </header>
+
+        <section class="status-banner" aria-live="polite" aria-atomic="true">
+            <span class="status-icon"><i class="fa-regular {{ 'fa-circle-check' if modo != 'checkout' else 'fa-circle-user' }}"></i></span>
+            <div class="status-copy"><strong id="qtd-presentes">{{ qtd_presentes }}</strong><span id="status-description">{% if modo == 'checkout' %}criança(s) ainda presente(s){% else %}criança(s) com check-in registrado{% endif %}</span></div>
+        </section>
+
+        <div class="qr-container"><div class="qr-frame">
+            <!-- O conteúdo do QR Code permanece fixo; o atualizador abaixo só consulta a contagem. -->
+            <img src="https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=checkkids_turma_{{ turma.id }}" alt="QR Code da turma {{ turma.nome_classe }}" class="qr-image" id="qr-code-turma">
+        </div></div>
+        <p class="qr-hint">{% if modo == 'checkout' %}Peça aos responsáveis para apontarem a câmera para o código acima e realizarem o check-out.{% else %}Peça ao responsável para escanear este código para registrar a entrada da criança.{% endif %}</p>
+        <div class="live-indicator"><span class="live-dot"></span><span>Contagem atualizada automaticamente</span></div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% for category, message in messages %}<div class="flash-msg {{ category }}">{{ message }}</div>{% endfor %}
+        {% endwith %}
+
+        <footer class="footer-actions">
+            {% if modo == 'checkout' %}
+                <div id="finalizar-normal" {% if qtd_presentes > 0 %}hidden{% endif %}>
+                    <a href="{{ url_for('gerenciar_turma', turma_id=turma.id, acao='finalizar_checkout') }}" class="btn btn-primary" onclick="return confirm('Concluir o check-out desta turma?')"><i class="fa-solid fa-flag-checkered"></i> Concluir check-out</a>
+                </div>
+                <form id="finalizar-excepcional" class="forced-finish" action="{{ url_for('finalizar_turma_com_justificativa', turma_id=turma.id) }}" method="POST" {% if qtd_presentes == 0 %}hidden{% endif %} onsubmit="return confirm('Confirma finalizar a sala mesmo com crianças sem checkout? A justificativa e as pendências ficarão registradas no histórico.');">
+                    <h2><i class="fa-solid fa-triangle-exclamation"></i> Finalização excepcional</h2>
+                    <p>Há <strong id="qtd-pendentes-form">{{ qtd_presentes }}</strong> criança(s) sem checkout. A sala poderá ser finalizada, mas será obrigatório explicar o motivo. Os registros continuarão identificados como pendentes.</p>
+                    <label for="justificativa">Justificativa obrigatória</label>
+                    <textarea id="justificativa" name="justificativa" minlength="10" maxlength="1000" required placeholder="Explique por que a sala precisa ser finalizada sem concluir todos os check-outs..."></textarea>
+                    <button type="submit" class="btn btn-warning"><i class="fa-solid fa-flag-checkered"></i> Finalizar sala com justificativa</button>
+                </form>
+            {% else %}
+                <a href="{{ url_for('gerenciar_turma', turma_id=turma.id, acao='iniciar_aula') }}" class="btn btn-primary" onclick="return confirm('Finalizar o período de check-in? O QR Code deixará de aceitar novas entradas até ser reaberto.')"><i class="fa-solid fa-circle-check"></i> Finalizar check-in</a>
+            {% endif %}
+            <a href="{{ url_for('lista_presenca', turma_id=turma.id) }}" class="btn btn-secondary"><i class="fa-solid fa-clipboard-list"></i> Ver lista de presença</a>
+            <a href="{{ url_for('dashboard_professor') }}" class="btn btn-muted"><i class="fa-solid fa-house"></i> Voltar ao painel</a>
+        </footer>
+        <p class="footer-note">A tela consulta somente o total de crianças. O QR Code não é recriado durante as atualizações.</p>
+    </main>
+
+    <script>
+        (() => {
+            const endpoint = {{ url_for('contagem_turma', turma_id=turma.id)|tojson }};
+            const contador = document.getElementById('qtd-presentes');
+            const descricao = document.getElementById('status-description');
+            const modo = {{ modo|tojson }};
+            let consultaEmAndamento = false;
+
+            async function atualizarContagem() {
+                if (consultaEmAndamento || document.visibilityState === 'hidden') return;
+                consultaEmAndamento = true;
+                try {
+                    const resposta = await fetch(endpoint, {
+                        method: 'GET',
+                        cache: 'no-store',
+                        headers: { 'Accept': 'application/json' }
+                    });
+                    if (!resposta.ok) return;
+                    const dados = await resposta.json();
+                    if (Number.isFinite(dados.qtd_presentes)) {
+                        contador.textContent = String(dados.qtd_presentes);
+                        descricao.textContent = modo === 'checkout'
+                            ? 'criança(s) ainda presente(s)'
+                            : 'criança(s) com check-in registrado';
+                        if (modo === 'checkout') {
+                            const normal = document.getElementById('finalizar-normal');
+                            const excepcional = document.getElementById('finalizar-excepcional');
+                            const pendentes = document.getElementById('qtd-pendentes-form');
+                            const haPendencias = dados.qtd_presentes > 0;
+                            normal.hidden = haPendencias;
+                            excepcional.hidden = !haPendencias;
+                            pendentes.textContent = String(dados.qtd_presentes);
+                        }
+                    }
+                } catch (erro) {
+                    // Falhas breves de rede não devem interromper o uso do QR Code.
+                    console.debug('Não foi possível atualizar a contagem neste ciclo.');
+                } finally {
+                    consultaEmAndamento = false;
+                }
+            }
+
+            atualizarContagem();
+            window.setInterval(atualizarContagem, 5000);
+        })();
+    </script>
+</body>
+</html>
