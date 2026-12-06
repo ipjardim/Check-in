@@ -161,13 +161,15 @@
                                 <a href="{{ url_for('lista_presenca', turma_id=turma.id) }}" class="btn-outline" style="padding: 12px; font-size: 0.9rem;">
                                     <i class="fa-solid fa-clipboard-user"></i> Ver Lista de Presença
                                 </a>
-                                <a href="{{ url_for('gerenciar_turma', turma_id=turma.id, acao='finalizar_checkout') }}" class="btn-primary" style="padding: 12px; font-size: 0.9rem; background: #ff7b5a;">
-                                    <i class="fa-solid fa-circle-check"></i> Concluir Check-out
-                                </a>
+                                <p style="margin:0;color:#8b6a57;font-size:.78rem;line-height:1.4;">A conclusão normal ou a finalização excepcional com justificativa ficam disponíveis na tela do QR Code.</p>
 
                             {% elif turma.status == 'finalizada' %}
-                                <div style="text-align: center; color: #028c6a; font-size: 0.9rem; font-weight: 800; margin-bottom: 4px;">
-                                    <i class="fa-solid fa-circle-check"></i> Turma Concluída
+                                <div style="text-align: center; color: {% if turma.finalizada_com_pendencias %}#a84e20{% else %}#028c6a{% endif %}; font-size: 0.9rem; font-weight: 800; margin-bottom: 4px;">
+                                    {% if turma.finalizada_com_pendencias %}
+                                        <i class="fa-solid fa-triangle-exclamation"></i> Concluída com pendências
+                                    {% else %}
+                                        <i class="fa-solid fa-circle-check"></i> Turma Concluída
+                                    {% endif %}
                                 </div>
                                 <a href="{{ url_for('lista_presenca', turma_id=turma.id) }}" class="btn-outline" style="padding: 12px; font-size: 0.9rem;">
                                     <i class="fa-solid fa-clipboard-list"></i> Ver Lista de Presença

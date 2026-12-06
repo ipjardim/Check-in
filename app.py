@@ -4,6 +4,12 @@ import sqlite3
 import uuid
 import re
 import json
+import hashlib
+import hmac
+import secrets
+import smtplib
+import ssl
+from email.message import EmailMessage
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, send_from_directory
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (
@@ -84,6 +90,56 @@ MESES_PT = [
 EVOLUTION_API_URL      = os.getenv('EVOLUTION_API_URL', '').strip().rstrip('/')
 EVOLUTION_API_KEY      = os.getenv('EVOLUTION_API_KEY', '').strip()
 EVOLUTION_INSTANCE     = os.getenv('EVOLUTION_INSTANCE', '').strip()
+
+# Configuração SMTP para recuperação de senha. Credenciais ficam somente no ambiente.
+SMTP_HOST = os.getenv('SMTP_HOST', '').strip()
+SMTP_PORT = int(os.getenv('SMTP_PORT', '587'))
+SMTP_USERNAME = os.getenv('SMTP_USERNAME', '').strip()
+SMTP_PASSWORD = os.getenv('SMTP_PASSWORD', '')
+SMTP_FROM = os.getenv('SMTP_FROM', '').strip() or SMTP_USERNAME
+SMTP_USE_TLS = os.getenv('SMTP_USE_TLS', 'true').strip().lower() in ('1', 'true', 'yes', 'sim')
+SMTP_USE_SSL = os.getenv('SMTP_USE_SSL', 'false').strip().lower() in ('1', 'true', 'yes', 'sim')
+
+
+def enviar_codigo_recuperacao(email_destino, codigo):
+    """Envia código temporário por SMTP sem registrar o código nos logs."""
+    if not SMTP_HOST or not SMTP_FROM:
+        raise RuntimeError('SMTP_HOST e SMTP_FROM precisam estar configurados.')
+    if SMTP_USE_SSL and SMTP_USE_TLS:
+        raise RuntimeError('Configure somente uma opção: SMTP_USE_SSL ou SMTP_USE_TLS.')
+
+    mensagem = EmailMessage()
+    mensagem['Subject'] = 'Código para redefinir sua senha - CheckKids'
+    mensagem['From'] = SMTP_FROM
+    mensagem['To'] = email_destino
+    mensagem.set_content(
+        f"Olá!\n\nSeu código de recuperação do CheckKids é: {codigo}\n\n"
+        "O código expira em 10 minutos e pode ser usado uma única vez. "
+        "Se você não solicitou a recuperação, ignore esta mensagem.\n\n"
+        "CheckKids - Igreja Presbiteriana do Jardim"
+    )
+
+    contexto = ssl.create_default_context()
+    if SMTP_USE_SSL:
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20, context=contexto) as servidor:
+            if SMTP_USERNAME:
+                servidor.login(SMTP_USERNAME, SMTP_PASSWORD)
+            servidor.send_message(mensagem)
+    else:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as servidor:
+            servidor.ehlo()
+            if SMTP_USE_TLS:
+                servidor.starttls(context=contexto)
+                servidor.ehlo()
+            if SMTP_USERNAME:
+                servidor.login(SMTP_USERNAME, SMTP_PASSWORD)
+            servidor.send_message(mensagem)
+
+
+def hash_codigo_recuperacao(usuario_id, codigo):
+    segredo = str(app.config['SECRET_KEY']).encode('utf-8')
+    conteudo = f'{usuario_id}:{codigo}'.encode('utf-8')
+    return hmac.new(segredo, conteudo, hashlib.sha256).hexdigest()
 
 
 def normalizar_telefone_brasil(telefone):
@@ -377,7 +433,18 @@ class Crianca(db.Model):
 
     @property
     def esta_presente(self):
-        checkin_ativo = Checkin.query.filter_by(crianca_id=self.id, data_hora_saida=None).first()
+        # Check-ins sem saída de uma sala finalizada excepcionalmente permanecem
+        # no histórico, mas não mantêm a criança como presente em eventos futuros.
+        checkin_ativo = (
+            Checkin.query
+            .outerjoin(Turma, Checkin.turma_id == Turma.id)
+            .filter(
+                Checkin.crianca_id == self.id,
+                Checkin.data_hora_saida.is_(None),
+                or_(Turma.id.is_(None), Turma.status != 'finalizada')
+            )
+            .first()
+        )
         return checkin_ativo is not None
 
 class Turma(db.Model):
@@ -424,6 +491,14 @@ class Turma(db.Model):
         lazy=True
     )
 
+    # Auditoria da finalização normal ou excepcional da sala.
+    finalizada_com_pendencias = db.Column(
+        db.Boolean, nullable=False, default=False, server_default=text('false')
+    )
+    finalizacao_justificativa = db.Column(db.Text, nullable=True)
+    finalizada_em = db.Column(db.DateTime, nullable=True)
+    finalizada_por_id = db.Column(db.Integer, nullable=True)
+
 class Sala(db.Model):
     """Cadastro de salas disponíveis para novas escalas; histórico fica em Turma."""
     id = db.Column(db.Integer, primary_key=True)
@@ -447,13 +522,80 @@ class Notificacao(db.Model):
     data_hora = db.Column(db.DateTime, default=datetime.utcnow)
     lida = db.Column(db.Boolean, default=False)
 
+
+class CodigoRecuperacaoSenha(db.Model):
+    __tablename__ = 'codigo_recuperacao_senha'
+    id = db.Column(db.Integer, primary_key=True)
+    usuario_id = db.Column(db.Integer, db.ForeignKey('usuario.id'), nullable=False, index=True)
+    codigo_hash = db.Column(db.String(64), nullable=False)
+    criado_em = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    expira_em = db.Column(db.DateTime, nullable=False)
+    tentativas = db.Column(db.Integer, nullable=False, default=0)
+    utilizado = db.Column(db.Boolean, nullable=False, default=False)
+
 @app.after_request
 def desativar_cache_paginas_autenticadas(response):
+    # Dados pessoais, sessões, páginas autenticadas e QR Codes nunca entram no cache.
     if current_user.is_authenticated:
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
+
+    # PWA disponível a todos os perfis, sem exigir edição de cada template.
+    if response.mimetype == 'text/html' and response.status_code == 200:
+        try:
+            html = response.get_data(as_text=True)
+            head_tags = '''
+<meta name="theme-color" content="#087f63">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="CheckKids">
+<link rel="manifest" href="/static/pwa/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/pwa/icon-192.png">
+'''
+            install_script = r'''<style>
+#checkkids-install-app{position:fixed;right:14px;bottom:14px;z-index:99999;border:0;border-radius:999px;padding:12px 16px;background:#087f63;color:#fff;font:600 14px Arial,sans-serif;box-shadow:0 5px 18px #0003;display:none;cursor:pointer}
+</style>
+<button id="checkkids-install-app" type="button" aria-label="Instalar CheckKids">＋ Instalar CheckKids</button>
+<script>
+(function(){
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', function(){ navigator.serviceWorker.register('/service-worker.js').catch(function(err){ console.warn('CheckKids PWA:',err); }); });
+  var btn=document.getElementById('checkkids-install-app');
+  if(!btn) return;
+  var deferredPrompt=null;
+  var isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+  var isStandalone=window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true;
+  if(isStandalone) return;
+  window.addEventListener('beforeinstallprompt',function(event){event.preventDefault();deferredPrompt=event;btn.style.display='block';});
+  if(isIOS){btn.style.display='block';}
+  btn.addEventListener('click',async function(){
+    if(deferredPrompt){deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;btn.style.display='none';return;}
+    if(isIOS){alert('Para instalar o CheckKids no iPhone/iPad:\n1. Abra este site pelo Safari.\n2. Toque em Compartilhar.\n3. Escolha Adicionar à Tela de Início.\n4. Confirme em Adicionar.');return;}
+    alert('Para instalar o CheckKids, abra o menu do navegador e escolha Instalar aplicativo ou Adicionar à tela inicial.');
+  });
+})();
+</script>'''
+            if '</head>' in html and 'manifest.webmanifest' not in html:
+                html = html.replace('</head>', head_tags + '</head>', 1)
+            if '</body>' in html and 'checkkids-install-app' not in html:
+                html = html.replace('</body>', install_script + '</body>', 1)
+            response.set_data(html)
+        except Exception as erro:
+            app.logger.warning('Não foi possível inserir os elementos PWA nesta página: %s', erro)
     return response
+
+
+@app.route('/service-worker.js')
+def service_worker_pwa():
+    resposta = send_from_directory(
+        os.path.join(app.static_folder, 'pwa'), 'sw.js',
+        mimetype='application/javascript'
+    )
+    resposta.headers['Service-Worker-Allowed'] = '/'
+    resposta.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    return resposta
 
 
 @app.before_request
@@ -467,6 +609,8 @@ def exigir_troca_de_senha_inicial():
 
     endpoints_liberados = {
         'trocar_senha_inicial',
+        'esqueci_senha',
+        'validar_codigo_senha',
         'logout',
         'static',
         'uploaded_file',
@@ -589,12 +733,15 @@ def cadastro():
 def finalizar_cadastro():
 
     if request.method == 'POST':
+        consentimento_whatsapp = request.form.get('whatsapp_opt_in', '')
+        if consentimento_whatsapp not in ('sim', 'nao'):
+            flash('Selecione se autoriza ou não o recebimento de mensagens pelo WhatsApp.', 'danger')
+            return redirect(url_for('finalizar_cadastro'))
 
+        autorizou_whatsapp = consentimento_whatsapp == 'sim'
         current_user.nome = request.form.get('nome')
         current_user.telefone = request.form.get('telefone')
-        current_user.whatsapp_opt_in = (
-            request.form.get('whatsapp_opt_in') == 'on'
-        )
+        current_user.whatsapp_opt_in = autorizou_whatsapp
 
         try:
             foto_nome = salvar_foto(request.files.get('foto'), 'responsavel')
@@ -613,7 +760,8 @@ def finalizar_cadastro():
             telefone=request.form.get('telefone'),
             vinculo=request.form.get('vinculo'),
             endereco=request.form.get('endereco'),
-            foto_url=foto_nome
+            foto_url=foto_nome,
+            whatsapp_opt_in=autorizou_whatsapp
         )
 
         db.session.add(responsavel_principal)
@@ -623,6 +771,112 @@ def finalizar_cadastro():
         return redirect(url_for('dashboard'))
 
     return render_template('finalizar_cadastro.html')
+
+@app.route('/esqueci-senha', methods=['GET', 'POST'])
+def esqueci_senha():
+    if request.method == 'POST':
+        email = request.form.get('email', '').strip().lower()
+        usuario = Usuario.query.filter_by(email=email).first() if email else None
+        agora = datetime.utcnow()
+
+        if usuario:
+            limite = agora - timedelta(hours=1)
+            envios_recentes = CodigoRecuperacaoSenha.query.filter(
+                CodigoRecuperacaoSenha.usuario_id == usuario.id,
+                CodigoRecuperacaoSenha.criado_em >= limite
+            ).count()
+
+            if envios_recentes < 3:
+                # Invalida códigos anteriores antes de emitir um novo.
+                CodigoRecuperacaoSenha.query.filter_by(
+                    usuario_id=usuario.id, utilizado=False
+                ).update({'utilizado': True})
+
+                codigo = f'{secrets.randbelow(1_000_000):06d}'
+                registro = CodigoRecuperacaoSenha(
+                    usuario_id=usuario.id,
+                    codigo_hash=hash_codigo_recuperacao(usuario.id, codigo),
+                    criado_em=agora,
+                    expira_em=agora + timedelta(minutes=10),
+                    tentativas=0,
+                    utilizado=False
+                )
+                db.session.add(registro)
+                db.session.commit()
+
+                try:
+                    enviar_codigo_recuperacao(usuario.email, codigo)
+                except Exception as erro:
+                    registro.utilizado = True
+                    db.session.commit()
+                    app.logger.error('Falha no envio SMTP de recuperação de senha: %s', repr(erro))
+            # A mesma resposta é exibida para e-mails existentes e inexistentes.
+
+        flash(
+            'Se o e-mail estiver cadastrado e o envio estiver configurado, você receberá um código. ' 
+            'Confira também a caixa de spam.',
+            'info'
+        )
+        return redirect(url_for('validar_codigo_senha'))
+
+    return render_template('esqueci_senha.html')
+
+
+@app.route('/validar-codigo-senha', methods=['GET', 'POST'])
+def validar_codigo_senha():
+    if request.method == 'POST':
+        email = request.form.get('email', '').strip().lower()
+        codigo = request.form.get('codigo', '').strip()
+        senha = request.form.get('senha', '')
+        confirmar = request.form.get('confirmar_senha', '')
+
+        if len(senha) < 8:
+            flash('A nova senha deve ter pelo menos 8 caracteres.', 'danger')
+            return redirect(url_for('validar_codigo_senha'))
+        if senha != confirmar:
+            flash('A confirmação da senha não confere.', 'danger')
+            return redirect(url_for('validar_codigo_senha'))
+        if not re.fullmatch(r'\d{6}', codigo):
+            flash('Informe o código de 6 dígitos recebido por e-mail.', 'danger')
+            return redirect(url_for('validar_codigo_senha'))
+
+        usuario = Usuario.query.filter_by(email=email).first() if email else None
+        registro = None
+        if usuario:
+            registro = CodigoRecuperacaoSenha.query.filter_by(
+                usuario_id=usuario.id, utilizado=False
+            ).order_by(CodigoRecuperacaoSenha.criado_em.desc()).first()
+
+        agora = datetime.utcnow()
+        if (
+            not usuario or not registro or registro.expira_em <= agora
+            or registro.tentativas >= 5
+        ):
+            flash('Código inválido ou expirado. Solicite um novo código.', 'danger')
+            return redirect(url_for('esqueci_senha'))
+
+        registro.tentativas += 1
+        esperado = hash_codigo_recuperacao(usuario.id, codigo)
+        if not hmac.compare_digest(registro.codigo_hash, esperado):
+            if registro.tentativas >= 5:
+                registro.utilizado = True
+            db.session.commit()
+            flash('Código inválido. Confira os números e tente novamente.', 'danger')
+            return redirect(url_for('validar_codigo_senha'))
+
+        usuario.senha_hash = generate_password_hash(senha)
+        usuario.precisa_trocar_senha = False
+        registro.utilizado = True
+        CodigoRecuperacaoSenha.query.filter(
+            CodigoRecuperacaoSenha.usuario_id == usuario.id,
+            CodigoRecuperacaoSenha.id != registro.id
+        ).update({'utilizado': True})
+        db.session.commit()
+        flash('Senha redefinida com sucesso. Entre com sua nova senha.', 'success')
+        return redirect(url_for('login'))
+
+    return render_template('validar_codigo_senha.html')
+
 
 @app.route('/trocar-senha-inicial', methods=['GET', 'POST'])
 @login_required
@@ -946,6 +1200,10 @@ def gerenciar_turma(turma_id, acao):
             return redirect(url_for('tela_qr_checkout', turma_id=turma.id))
 
         turma.status = 'finalizada'
+        turma.finalizada_com_pendencias = False
+        turma.finalizacao_justificativa = None
+        turma.finalizada_em = datetime.utcnow()
+        turma.finalizada_por_id = current_user.id
         db.session.commit()
         flash('Check-out concluído. A turma foi marcada como concluída.', 'success')
         return redirect(url_for('dashboard_professor'))
@@ -955,6 +1213,45 @@ def gerenciar_turma(turma_id, acao):
         return redirect(url_for('gerenciar_turma', turma_id=turma.id, acao='iniciar_checkout'))
 
     return jsonify({'erro': 'Ação inválida'}), 400
+
+
+@app.route('/finalizar_turma_com_justificativa/<int:turma_id>', methods=['POST'])
+@login_required
+def finalizar_turma_com_justificativa(turma_id):
+    turma = Turma.query.get_or_404(turma_id)
+    if not usuario_pode_gerenciar_turma(turma):
+        return jsonify({'erro': 'Acesso negado'}), 403
+    if turma.status != 'checkout':
+        flash('A finalização excepcional só está disponível durante o check-out.', 'warning')
+        return redirect(url_for('dashboard_professor'))
+
+    presentes = Checkin.query.filter_by(
+        turma_id=turma.id, data_hora_saida=None
+    ).count()
+    if presentes <= 0:
+        flash('Não há crianças pendentes. Use a conclusão normal do check-out.', 'warning')
+        return redirect(url_for('tela_qr_checkout', turma_id=turma.id))
+
+    justificativa = request.form.get('justificativa', '').strip()
+    if len(justificativa) < 10:
+        flash('A justificativa deve conter pelo menos 10 caracteres.', 'danger')
+        return redirect(url_for('tela_qr_checkout', turma_id=turma.id))
+    if len(justificativa) > 1000:
+        flash('A justificativa deve ter no máximo 1.000 caracteres.', 'danger')
+        return redirect(url_for('tela_qr_checkout', turma_id=turma.id))
+
+    turma.status = 'finalizada'
+    turma.finalizada_com_pendencias = True
+    turma.finalizacao_justificativa = justificativa
+    turma.finalizada_em = datetime.utcnow()
+    turma.finalizada_por_id = current_user.id
+    db.session.commit()
+
+    flash(
+        f'Sala finalizada com justificativa. {presentes} criança(s) permaneceram sem checkout registrado. Consulte o histórico.',
+        'warning'
+    )
+    return redirect(url_for('lista_presenca', turma_id=turma.id))
 
 
 @app.route('/tela_qr/<int:turma_id>')
@@ -1052,12 +1349,14 @@ def lista_presenca(turma_id):
 
     qtd_presentes = sum(1 for checkin in checkins if checkin.data_hora_saida is None)
 
+    finalizada_por = db.session.get(Usuario, turma.finalizada_por_id) if turma.finalizada_por_id else None
     return render_template(
         'lista_presenca.html',
         turma=turma,
         checkins=checkins,
         qtd_presentes=qtd_presentes,
-        total_checkins=len(checkins)
+        total_checkins=len(checkins),
+        finalizada_por=finalizada_por
     )
 
 
@@ -1327,6 +1626,11 @@ def minha_conta():
 @login_required
 def adicionar_responsavel():
     if request.method == 'POST':
+        consentimento_whatsapp = request.form.get('whatsapp_opt_in', '')
+        if consentimento_whatsapp not in ('sim', 'nao'):
+            flash('Selecione se este responsável autoriza ou não mensagens pelo WhatsApp.', 'danger')
+            return redirect(url_for('adicionar_responsavel'))
+
         try:
             foto_nome = salvar_foto(request.files.get('foto'), 'responsavel')
         except (ValueError, RuntimeError) as erro:
@@ -1343,7 +1647,7 @@ def adicionar_responsavel():
             vinculo=request.form.get('vinculo'),
             endereco=request.form.get('endereco'),
             foto_url=foto_nome,
-            whatsapp_opt_in=request.form.get('whatsapp_opt_in') == 'on'
+            whatsapp_opt_in=(consentimento_whatsapp == 'sim')
         )
         # A foto deste responsável pertence somente a este registro.
         # Não altere a foto da conta principal ao cadastrar outro responsável.
@@ -1471,11 +1775,17 @@ def toggle_checkin(crianca_id):
             return redirect(url_for('dashboard'))
 
         # Evita que a mesma criança fique presente em duas turmas ao mesmo tempo.
-        outro_checkin_ativo = Checkin.query.filter(
-            Checkin.crianca_id == crianca.id,
-            Checkin.data_hora_saida.is_(None),
-            Checkin.turma_id != turma.id
-        ).first()
+        outro_checkin_ativo = (
+            Checkin.query
+            .outerjoin(Turma, Checkin.turma_id == Turma.id)
+            .filter(
+                Checkin.crianca_id == crianca.id,
+                Checkin.data_hora_saida.is_(None),
+                Checkin.turma_id != turma.id,
+                or_(Turma.id.is_(None), Turma.status != 'finalizada')
+            )
+            .first()
+        )
 
         if outro_checkin_ativo:
             flash(f'{crianca.nome} já possui um check-in ativo em outra turma.', 'warning')
@@ -2567,33 +2877,27 @@ def configurar_sqlite():
 # ==========================================================
 
 def garantir_coluna_whatsapp_opt_in():
-    """Garante a coluna de consentimento no banco já existente."""
-    inspector = inspect(db.engine)
-
-    if 'responsavel' not in inspector.get_table_names():
-        return
-
-    colunas = {col['name'] for col in inspector.get_columns('responsavel')}
-
-    if 'whatsapp_opt_in' in colunas:
-        return
-
-    if db.engine.dialect.name == 'postgresql':
-        comando = (
-            'ALTER TABLE responsavel ' 
-            'ADD COLUMN IF NOT EXISTS whatsapp_opt_in BOOLEAN NOT NULL DEFAULT FALSE'
-        )
-    else:
-        comando = (
-            'ALTER TABLE responsavel ' 
-            'ADD COLUMN whatsapp_opt_in BOOLEAN NOT NULL DEFAULT 0'
-        )
-
-    with db.engine.begin() as conn:
-        conn.execute(text(comando))
-
-    print('Coluna responsavel.whatsapp_opt_in criada.')
-
+    """Garante o campo de consentimento nas contas e nos responsáveis legados."""
+    tabelas = set(inspect(db.engine).get_table_names())
+    for tabela in ('usuario', 'responsavel'):
+        if tabela not in tabelas:
+            continue
+        colunas = {col['name'] for col in inspect(db.engine).get_columns(tabela)}
+        if 'whatsapp_opt_in' in colunas:
+            continue
+        if db.engine.dialect.name == 'postgresql':
+            comando = (
+                f'ALTER TABLE {tabela} ADD COLUMN IF NOT EXISTS '
+                'whatsapp_opt_in BOOLEAN NOT NULL DEFAULT FALSE'
+            )
+        else:
+            comando = (
+                f'ALTER TABLE {tabela} ADD COLUMN '
+                'whatsapp_opt_in BOOLEAN NOT NULL DEFAULT 0'
+            )
+        with db.engine.begin() as conn:
+            conn.execute(text(comando))
+        print(f'Coluna {tabela}.whatsapp_opt_in criada.')
 
 def garantir_coluna_tipo_evento():
     """Adiciona tipo_evento sem apagar ou recriar as escalas antigas."""
@@ -2654,6 +2958,35 @@ def garantir_coluna_whatsapp_usuario():
     print('Coluna usuario.whatsapp_opt_in criada.')
 
 
+
+def garantir_colunas_auditoria_turma():
+    """Adiciona campos de auditoria sem apagar dados de escalas existentes."""
+    if 'turma' not in inspect(db.engine).get_table_names():
+        return
+    colunas = {col['name'] for col in inspect(db.engine).get_columns('turma')}
+    tipos = {
+        'finalizada_com_pendencias': (
+            'BOOLEAN NOT NULL DEFAULT FALSE' if db.engine.dialect.name == 'postgresql'
+            else 'BOOLEAN NOT NULL DEFAULT 0'
+        ),
+        'finalizacao_justificativa': 'TEXT',
+        'finalizada_em': (
+            'TIMESTAMP WITHOUT TIME ZONE' if db.engine.dialect.name == 'postgresql'
+            else 'DATETIME'
+        ),
+        'finalizada_por_id': 'INTEGER',
+    }
+    for coluna, tipo in tipos.items():
+        if coluna in colunas:
+            continue
+        if db.engine.dialect.name == 'postgresql':
+            comando = f'ALTER TABLE turma ADD COLUMN IF NOT EXISTS {coluna} {tipo}'
+        else:
+            comando = f'ALTER TABLE turma ADD COLUMN {coluna} {tipo}'
+        with db.engine.begin() as conn:
+            conn.execute(text(comando))
+        print(f'Coluna turma.{coluna} criada.')
+
 def garantir_coluna_precisa_trocar_senha():
     """Adiciona o controle de troca obrigatória sem apagar os usuários atuais."""
     inspector = inspect(db.engine)
@@ -2713,6 +3046,7 @@ def inicializar_banco():
             garantir_coluna_whatsapp_opt_in()
             garantir_coluna_whatsapp_usuario()
             garantir_coluna_precisa_trocar_senha()
+            garantir_colunas_auditoria_turma()
             garantir_coluna_tipo_evento()
             garantir_salas_iniciais()
 

@@ -17,6 +17,8 @@
         /* Banner superior informando o total de presentes */
         .header-status { background: #eef7f4; padding: 15px; border-radius: 16px; margin-bottom: 25px; text-align: center; color: #028c6a; font-weight: 700; font-size: 0.95rem; }
         .flash-msg { background-color: #d1e7dd; color: #0f5132; padding: 12px; border-radius: 12px; margin-bottom: 15px; font-size: 0.85rem; font-weight: 600; text-align: center; }
+        .audit-warning { background:#fff7ef;border:1px solid #f0d4be;border-radius:14px;padding:14px;margin:-10px 0 22px;color:#74472f;font-size:.84rem;line-height:1.5; }
+        .audit-warning strong { display:block;color:#9b4f22;margin-bottom:5px; }
 
         .list-title { color: #333; font-size: 1.1rem; font-weight: 700; margin-bottom: 15px; }
         
@@ -56,11 +58,25 @@
 
         <div class="header-status">
             {% if turma.status == 'finalizada' %}
-                <i class="fa-solid fa-circle-check"></i> Turma concluída · {{ total_checkins }} check-in(s) registrado(s)
+                {% if turma.finalizada_com_pendencias %}
+                    <i class="fa-solid fa-triangle-exclamation"></i> Turma finalizada com pendências · {{ qtd_presentes }} sem checkout
+                {% else %}
+                    <i class="fa-solid fa-circle-check"></i> Turma concluída · {{ total_checkins }} check-in(s) registrado(s)
+                {% endif %}
             {% else %}
                 <i class="fa-regular fa-circle-check"></i> {{ qtd_presentes }} Crianças presentes · {{ total_checkins }} registro(s) no total
             {% endif %}
         </div>
+
+        {% if turma.status == 'finalizada' and turma.finalizada_com_pendencias %}
+            <section class="audit-warning">
+                <strong><i class="fa-solid fa-clipboard-check"></i> Registro da finalização excepcional</strong>
+                <div><b>Justificativa:</b> {{ turma.finalizacao_justificativa }}</div>
+                {% if finalizada_por %}<div><b>Responsável pela finalização:</b> {{ finalizada_por.nome }}</div>{% endif %}
+                {% if turma.finalizada_em %}<div><b>Data e horário:</b> {{ turma.finalizada_em.strftime('%d/%m/%Y às %H:%M') }} UTC</div>{% endif %}
+                <div style="margin-top:6px;">As crianças abaixo continuam sem horário de checkout registrado. A finalização da sala não altera esses registros.</div>
+            </section>
+        {% endif %}
 
         <div class="list-title">{{ 'Histórico de presença' if turma.status == 'finalizada' else 'Lista de presença' }}</div>
 
@@ -81,6 +97,10 @@
                             {% if c.data_hora_saida %}
                                 <span style="display: inline-block; margin-top: 3px; font-size: 0.7rem; color: #6c757d; font-weight: 800;">
                                     <i class="fa-solid fa-circle-check"></i> Check-out realizado
+                                </span>
+                            {% elif turma.status == 'finalizada' and turma.finalizada_com_pendencias %}
+                                <span style="display: inline-block; margin-top: 3px; font-size: 0.7rem; color: #a84e20; font-weight: 800;">
+                                    <i class="fa-solid fa-triangle-exclamation"></i> Sem checkout registrado
                                 </span>
                             {% else %}
                                 <span style="display: inline-block; margin-top: 3px; font-size: 0.7rem; color: #028c6a; font-weight: 800;">

@@ -24,8 +24,11 @@
         .row { display: flex; gap: 15px; }
         .row .input-wrapper { flex: 1; }
 
-        .whatsapp-consent { display:flex; align-items:flex-start; gap:10px; margin:-6px 0 20px; padding:12px 14px; background:#f4faf7; border:1px solid #d9eee5; border-radius:12px; color:#4b5b55; font-size:.82rem; line-height:1.4; cursor:pointer; }
-        .whatsapp-consent input { margin-top:3px; accent-color:#008f68; }
+        .whatsapp-consent { margin:-6px 0 20px; padding:13px 14px; background:#f4faf7; border:1px solid #d9eee5; border-radius:12px; color:#4b5b55; font-size:.84rem; line-height:1.45; }
+        .whatsapp-consent strong { display:block; color:#23634f; margin-bottom:5px; }
+        .whatsapp-option { display:flex; align-items:flex-start; gap:9px; margin-top:9px; cursor:pointer; }
+        .whatsapp-option input { margin-top:3px; accent-color:#008f68; }
+        .consent-required { display:block; font-size:.73rem; color:#7b8983; margin-top:7px; }
         .btn-submit { background-color: #008f68; color: white; border: none; padding: 16px; border-radius: 25px; font-size: 1rem; font-weight: 700; width: 100%; cursor: pointer; margin-top: auto; margin-bottom: 20px; }
     </style>
 </head>
@@ -62,10 +65,13 @@
                 </div>
             </div>
             <div class="input-wrapper"><label>Número de telefone</label><input type="tel" name="telefone" placeholder="Número para contato" required></div>
-            <label class="whatsapp-consent">
-                <input type="checkbox" name="whatsapp_opt_in" value="1">
-                <span>Autorizo o recebimento de avisos e solicitações do CheckKids pelo WhatsApp.</span>
-            </label>
+            <fieldset class="whatsapp-consent" aria-describedby="whatsapp-required" style="border:1px solid #d9eee5;">
+                <strong>Comunicações pelo WhatsApp</strong>
+                <span>Registre a escolha deste responsável sobre o recebimento de avisos e solicitações.</span>
+                <label class="whatsapp-option"><input type="radio" name="whatsapp_opt_in" value="sim" required> <span>Sim, autorizo receber mensagens pelo WhatsApp.</span></label>
+                <label class="whatsapp-option"><input type="radio" name="whatsapp_opt_in" value="nao" required> <span>Não autorizo receber mensagens pelo WhatsApp.</span></label>
+                <span id="whatsapp-required" class="consent-required">Selecione uma das opções para concluir o cadastro.</span>
+            </fieldset>
 
             <div class="input-wrapper"><label>Vínculo de responsável</label><input type="text" name="vinculo" placeholder="Ex: Avó, Tio, etc..." required></div>
             <div class="input-wrapper"><label>Endereço</label><input type="text" name="endereco" placeholder="Rua, Número, Bairro"></div>
